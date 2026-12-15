@@ -33,6 +33,19 @@ spec:
               value: "http://orders:3005"
             - name: USERS_SERVICE_URL
               value: "http://user-service:3006"
+                        # OpenTelemetry Configuration
+            - name: OTEL_SERVICE_NAME
+              value: "gateway"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://alloy.logging.svc.cluster.local:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_TRACES_EXPORTER
+              value: "otlp"
+            - name: OTEL_METRICS_EXPORTER
+              value: "none"
+            - name: OTEL_LOGS_EXPORTER
+              value: "none"
 ---
 apiVersion: v1
 kind: Service

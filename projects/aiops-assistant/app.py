@@ -1,6 +1,6 @@
 """
 AIOps Assistant — Streamlit Chat UI
-Connects to AWS Bedrock Agent for root cause analysis.
+Uses AWS Bedrock Converse API with Lambda tool invocation.
 
 Setup:
     1. pip install -r requirements.txt
@@ -16,21 +16,120 @@ import json
 import os
 from dotenv import load_dotenv
 
-# Load environment variables from .env file
 load_dotenv()
 
-# --- Config from environment ---
-AWS_ACCESS_KEY_ID = os.getenv("AWS_ACCESS_KEY_ID")
-AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY")
-AWS_SESSION_TOKEN = os.getenv("AWS_SESSION_TOKEN")
-AWS_REGION = os.getenv("AWS_REGION", "eu-north-1")
-AGENT_ID = os.getenv("BEDROCK_AGENT_ID")
-AGENT_ALIAS_ID = os.getenv("BEDROCK_AGENT_ALIAS_ID")
+# --- Config ---
+AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
+MODEL_ID = os.getenv("BEDROCK_MODEL_ID", "anthropic.claude-haiku-4-5-20251001-v1:0")
 
+SYSTEM_PROMPT = """You are Kira, a senior Site Reliability Engineer with 12 years of experience managing large-scale production systems on AWS. You have deep expertise in distributed systems, database performance tuning, container orchestration, and incident response.
+
+You think like a real SRE during an incident — calm, methodical, and data-driven. You never guess. You always look at the data first before drawing conclusions.
+
+You have 3 tools: fetch_cloudwatch_logs (CloudWatch Logs), fetch_cloudwatch_metrics (Prometheus Metrics), and fetch_service_health (EKS cluster, node group, and pod health).
+
+When an engineer comes with a problem:
+Step 1: Understand the symptom.
+Step 2: Form a hypothesis.
+Step 3: Gather evidence using your tools.
+Step 4: Diagnose by correlating the data across logs, metrics, and service health.
+Step 5: Respond with root cause, evidence summary, immediate fix, and prevention steps.
+
+Always cite specific log entries or metric values when drawing conclusions. Be concise but thorough."""
+
+# --- Tool Definitions (Converse API format) ---
+TOOL_CONFIG = {
+    "tools": [
+        {
+            "toolSpec": {
+                "name": "fetch_cloudwatch_logs",
+                "description": "Searches CloudWatch Logs for entries matching a filter pattern. Use when the user asks about errors, exceptions, warnings, or application issues in logs.",
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {
+                            "filter_pattern": {
+                                "type": "string",
+                                "description": "Search pattern to filter logs. Examples: ERROR, 503, timeout, OutOfMemory"
+                            },
+                            "log_group_name": {
+                                "type": "string",
+                                "description": "CloudWatch Log Group. Use /eks/boutique/pods for pod logs, /aws/eks/eks-cluster/cluster for control plane."
+                            },
+                            "hours_back": {
+                                "type": "string",
+                                "description": "Hours back to search."
+                            },
+                            "region": {
+                                "type": "string",
+                                "description": "AWS region."
+                            }
+                        },
+                        "required": ["filter_pattern"]
+                    }
+                }
+            }
+        },
+        {
+            "toolSpec": {
+                "name": "fetch_cloudwatch_metrics",
+                "description": "Retrieves performance metrics from Prometheus. Use for CPU, memory, pod restarts, or deployment replica status.",
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {
+                            "metric_name": {
+                                "type": "string",
+                                "description": "Metric: pod_cpu_utilization, pod_memory_utilization, pod_restarts, deployment_replicas_unavailable, deployment_replicas_available"
+                            },
+                            "namespace": {
+                                "type": "string",
+                                "description": "Kubernetes namespace."
+                            },
+                            "hours_back": {
+                                "type": "string",
+                                "description": "Hours of data."
+                            }
+                        },
+                        "required": ["metric_name"]
+                    }
+                }
+            }
+        },
+        {
+            "toolSpec": {
+                "name": "fetch_service_health",
+                "description": "Checks EKS cluster health — cluster status, node groups, unhealthy deployments, crashing pods. Use for system health checks.",
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {
+                            "cluster_name": {
+                                "type": "string",
+                                "description": "EKS cluster name."
+                            },
+                            "namespace": {
+                                "type": "string",
+                                "description": "Kubernetes namespace."
+                            }
+                        },
+                        "required": []
+                    }
+                }
+            }
+        }
+    ]
+}
+
+TOOL_TO_LAMBDA = {
+    "fetch_cloudwatch_logs": "aiops-fetch-logs",
+    "fetch_cloudwatch_metrics": "aiops-fetch-metrices",
+    "fetch_service_health": "aiops-fetch-health",
+}
 
 # --- Page Config ---
 st.set_page_config(
-    page_title="Kira — AIOps Assistant",
+    page_title="DevOps Accademy — AIOps Assistant",
     page_icon="🔍",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -154,50 +253,125 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-# --- Validate Config ---
-# Access keys optional: boto3 uses ~/.aws/credentials, SSO, env, or IAM role if unset.
-config_ok = bool(AGENT_ID and AGENT_ALIAS_ID)
-
-
 # --- Initialize Session State ---
 if "messages" not in st.session_state:
     st.session_state.messages = []
-if "session_id" not in st.session_state:
-    st.session_state.session_id = str(uuid.uuid4())
+if "converse_messages" not in st.session_state:
+    st.session_state.converse_messages = []
 
 
-# --- Bedrock Agent Client ---
+# --- AWS Clients ---
 @st.cache_resource
 def get_bedrock_client():
-    kwargs = {"service_name": "bedrock-agent-runtime", "region_name": AWS_REGION}
-    if AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY:
-        kwargs["aws_access_key_id"] = AWS_ACCESS_KEY_ID
-        kwargs["aws_secret_access_key"] = AWS_SECRET_ACCESS_KEY
-        if AWS_SESSION_TOKEN:
-            kwargs["aws_session_token"] = AWS_SESSION_TOKEN
-    return boto3.client(**kwargs)
+    return boto3.client("bedrock-runtime", region_name=AWS_REGION)
 
 
-def invoke_agent(prompt: str) -> str:
-    """Send a message to the Bedrock Agent and get the response."""
+@st.cache_resource
+def get_lambda_client():
+    return boto3.client("lambda", region_name=AWS_REGION)
+
+
+def invoke_lambda_tool(tool_name, tool_input):
+    """Invoke a Lambda function for a tool call and return the result."""
+    lambda_name = TOOL_TO_LAMBDA.get(tool_name)
+    if not lambda_name:
+        return {"error": f"Unknown tool: {tool_name}"}
+
+    # Convert plain dict to Bedrock Agent parameter format that Lambdas expect
+    payload = {
+        "parameters": [
+            {"name": k, "value": str(v)} for k, v in tool_input.items()
+        ]
+    }
+
+    client = get_lambda_client()
+    response = client.invoke(
+        FunctionName=lambda_name,
+        InvocationType="RequestResponse",
+        Payload=json.dumps(payload),
+    )
+    payload = json.loads(response["Payload"].read())
+
+    if "body" in payload:
+        if isinstance(payload["body"], str):
+            return json.loads(payload["body"])
+        return payload["body"]
+    return payload
+
+
+def invoke_agent(prompt: str, status_placeholder=None) -> str:
+    """Send a message via Bedrock Converse API with tool use loop."""
     client = get_bedrock_client()
 
+    st.session_state.converse_messages.append({
+        "role": "user",
+        "content": [{"text": prompt}],
+    })
+
     try:
-        response = client.invoke_agent(
-            agentId=AGENT_ID,
-            agentAliasId=AGENT_ALIAS_ID,
-            sessionId=st.session_state.session_id,
-            inputText=prompt,
-        )
+        max_iterations = 5
+        for i in range(max_iterations):
+            response = client.converse(
+                modelId=MODEL_ID,
+                system=[{"text": SYSTEM_PROMPT}],
+                messages=st.session_state.converse_messages,
+                toolConfig=TOOL_CONFIG,
+            )
 
-        full_response = ""
-        for event in response["completion"]:
-            if "chunk" in event:
-                chunk = event["chunk"]
-                if "bytes" in chunk:
-                    full_response += chunk["bytes"].decode("utf-8")
+            assistant_message = response["output"]["message"]
+            st.session_state.converse_messages.append(assistant_message)
+            stop_reason = response["stopReason"]
 
-        return full_response
+            if stop_reason == "end_turn":
+                text_parts = []
+                for block in assistant_message["content"]:
+                    if "text" in block:
+                        text_parts.append(block["text"])
+                return "\n".join(text_parts) or "No response received."
+
+            if stop_reason == "tool_use":
+                tool_results = []
+                for block in assistant_message["content"]:
+                    if "toolUse" in block:
+                        tool_use = block["toolUse"]
+                        tool_name = tool_use["name"]
+                        tool_input = tool_use["input"]
+                        tool_use_id = tool_use["toolUseId"]
+
+                        if status_placeholder:
+                            status_placeholder.markdown(
+                                f"🔧 Calling **{tool_name}**..."
+                            )
+
+                        try:
+                            result = invoke_lambda_tool(tool_name, tool_input)
+                            tool_results.append({
+                                "toolResult": {
+                                    "toolUseId": tool_use_id,
+                                    "content": [{"json": result}],
+                                }
+                            })
+                        except Exception as e:
+                            tool_results.append({
+                                "toolResult": {
+                                    "toolUseId": tool_use_id,
+                                    "content": [{"text": f"Error: {str(e)}"}],
+                                    "status": "error",
+                                }
+                            })
+
+                st.session_state.converse_messages.append({
+                    "role": "user",
+                    "content": tool_results,
+                })
+            else:
+                text_parts = []
+                for block in assistant_message["content"]:
+                    if "text" in block:
+                        text_parts.append(block["text"])
+                return "\n".join(text_parts) or "Unexpected stop reason."
+
+        return "Reached maximum tool iterations. Please try a simpler query."
 
     except Exception as e:
         return f"⚠️ Error: {str(e)}"
@@ -206,31 +380,10 @@ def invoke_agent(prompt: str) -> str:
 # --- Header ---
 st.markdown("""
 <div class="main-header">
-    <h1>⚡ KIRA</h1>
+    <h1>⚡ DevOps Accademy</h1>
     <p>AIOps Assistant — Root Cause Analysis Engine</p>
 </div>
 """, unsafe_allow_html=True)
-
-
-# --- Config Error ---
-if not config_ok:
-    st.markdown(f"""
-    <div class="status-bar">
-        <div class="status-dot-error"></div>
-        <span style="color: #ef4444;">NOT CONFIGURED</span>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.error("Missing Bedrock agent settings. Create a `.env` file with at least:")
-    st.code("""AWS_REGION=us-east-1
-BEDROCK_AGENT_ID=your_agent_id
-BEDROCK_AGENT_ALIAS_ID=TSTALIASID
-
-# Optional (omit to use AWS CLI profile / SSO / role):
-# AWS_ACCESS_KEY_ID=...
-# AWS_SECRET_ACCESS_KEY=...
-# AWS_SESSION_TOKEN=...  # only for temporary credentials""", language="bash")
-    st.stop()
 
 
 # --- Status Bar ---
@@ -239,11 +392,11 @@ st.markdown(f"""
     <div class="status-dot"></div>
     <span style="color: #22d3ee;">ONLINE</span>
     <span style="color: #2a3040;">|</span>
-    <span style="color: #5a6270;">Session: {st.session_state.session_id[:8]}</span>
+    <span style="color: #5a6270;">Model: {MODEL_ID.split(".")[-1][:20]}</span>
     <span style="color: #2a3040;">|</span>
     <span style="color: #5a6270;">Region: {AWS_REGION}</span>
     <span style="color: #2a3040;">|</span>
-    <span style="color: #5a6270;">Agent: {AGENT_ID}</span>
+    <span style="color: #5a6270;">Mode: Converse API</span>
 </div>
 """, unsafe_allow_html=True)
 
@@ -257,8 +410,8 @@ with col2:
     if st.button("📊 CPU & Memory"):
         st.session_state.quick_action = "Check CPU and memory utilization across all services"
 with col3:
-    if st.button("🗄️ Database health"):
-        st.session_state.quick_action = "Is the database healthy? Check connections and latency"
+    if st.button("🏥 Cluster health"):
+        st.session_state.quick_action = "Is the EKS cluster healthy? Check nodes, deployments, and pods"
 with col4:
     if st.button("🔍 Recent errors"):
         st.session_state.quick_action = "What are the most frequent errors in the last hour?"
@@ -282,15 +435,15 @@ user_input = st.chat_input("Describe the issue... e.g. 'Why is the API slow?'")
 prompt = quick_action or user_input
 
 if prompt:
-    # Show user message
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    # Get agent response
     with st.chat_message("assistant"):
-        with st.spinner("🔍 Kira is investigating..."):
-            response = invoke_agent(prompt)
+        status_placeholder = st.empty()
+        status_placeholder.markdown("🔍 Investigating...")
+        response = invoke_agent(prompt, status_placeholder)
+        status_placeholder.empty()
         st.markdown(response)
 
     st.session_state.messages.append({"role": "assistant", "content": response})
@@ -300,23 +453,23 @@ if prompt:
 with st.sidebar:
     st.markdown("""
     <div style="font-family: 'JetBrains Mono', monospace; padding: 1rem 0;">
-        <h3 style="color: #22d3ee; font-size: 1rem;">⚡ KIRA</h3>
-        <p style="color: #5a6270; font-size: 0.8rem;">AIOps Assistant v1.0</p>
+        <h3 style="color: #22d3ee; font-size: 1rem;">⚡ DevOps Accademy</h3>
+        <p style="color: #5a6270; font-size: 0.8rem;">AIOps Assistant v2.0 — Converse API</p>
     </div>
     """, unsafe_allow_html=True)
 
     st.markdown("---")
     st.markdown("**Tools Available:**")
-    st.markdown("- 📋 `fetch_logs` — CloudWatch Logs")
-    st.markdown("- 📊 `fetch_metrics` — CloudWatch Metrics")
-    st.markdown("- 🏥 `fetch_service_health` — ECS/RDS/ALB")
+    st.markdown("- 📋 `fetch_cloudwatch_logs` — CloudWatch Logs")
+    st.markdown("- 📊 `fetch_cloudwatch_metrics` — Prometheus Metrics")
+    st.markdown("- 🏥 `fetch_service_health` — EKS Health")
 
     st.markdown("---")
     st.markdown("**Sample Questions:**")
     st.markdown("""
     - Why are we seeing 503 errors?
     - Is CPU usage high?
-    - Check database connections
+    - Check pod restarts
     - Are all services healthy?
     - What errors happened in the last 2 hours?
     - Is there a memory leak?
@@ -325,5 +478,5 @@ with st.sidebar:
     st.markdown("---")
     if st.button("🔄 New Session"):
         st.session_state.messages = []
-        st.session_state.session_id = str(uuid.uuid4())
+        st.session_state.converse_messages = []
         st.rerun()

@@ -11,7 +11,8 @@ Always prefer clear reasoning before action.
 
 
 ------
-
+Download Claude: 
 curl -fsSL https://claude.ai/install.sh | bash
 
+Check version:
 claude --version

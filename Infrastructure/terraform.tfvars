@@ -27,11 +27,11 @@ node_group_name = "eks-node-group"
 instance_types = ["t3.medium"]
 capacity_type  = "ON_DEMAND"
 
-desired_size = 2
+desired_size = 3
 min_size     = 1
-max_size     = 3
+max_size     = 5
 
-disk_size = 30
+disk_size = 50
 
 repositories = [
   "frontend",

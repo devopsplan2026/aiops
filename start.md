@@ -68,6 +68,15 @@ get password of argocd:
 
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d; echo
 
+----
+kubectl port-forward svc/argocd-server -n argocd 8080:80
+
+Default Grafana credentials for kube-prometheus-stack are typically:
+- Username: admin
+- Password: 
+
+kubectl get secret -n monitoring kube-prometheus-stack-grafana -o jsonpath="{.data.admin-password}" | base64 --decode
+
 
 
 ******************************
@@ -78,3 +87,452 @@ Empty-commit command:
 
 git commit --allow-empty -m "ci: trigger workflow" 
 git push
+
+----
+
+
+For Application:
+kubectl get pods -n boutique
+kubectl port-forward -n boutique deploy/frontend 3000:80
+
+For ArgoCD:
+kubectl port-forward svc/argocd-server -n argocd 8080:80
+
+For Monitoring
+kubectl get svc -n monitoring
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3001:80
+
+Grafana Password:
+kubectl get secret -n monitoring kube-prometheus-stack-grafana \
+  -o jsonpath="{.data.admin-password}" | base64 -d; echo
+
+Expexted: prom-operator
+
+-----
+
+cd boutique
+
+mkdir loki && cd loki
+
+nano gp3-csi.yml
+
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3-csi
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  fsType: ext4
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+
+Run:
+kubectl apply -f gp3-csi.yml
+
+kubectl get storageclass 
+
+kubectl create namespace logging
+
+helm repo add grafana-community https://grafana-community.github.io/helm-charts
+
+helm repo update grafana-community
+
+helm search repo grafana-community/loki --versions
+
+cd loki
+nano values.yaml
+
+deploymentMode: SingleBinary
+loki:
+  commonConfig:
+    replication_factor: 1
+
+  schemaConfig:
+    configs:
+      - from: "2024-04-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: loki_index_
+          period: 24h
+
+  storage:
+    type: filesystem
+
+  limits_config:
+    allow_structured_metadata: true
+
+singleBinary:
+  replicas: 1
+  persistence:
+    enabled: true
+    storageClass: gp3-csi
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+
+backend:
+  replicas: 0
+read:
+  replicas: 0
+write:
+  replicas: 0
+ingester:
+  replicas: 0
+querier:
+  replicas: 0
+queryFrontend:
+  replicas: 0
+queryScheduler:
+  replicas: 0
+distributor:
+  replicas: 0
+compactor:
+  replicas: 0
+indexGateway:
+  replicas: 0
+bloomPlanner:
+  replicas: 0
+bloomBuilder:
+  replicas: 0
+bloomGateway:
+  replicas: 0
+
+chunksCache:
+  enabled: false
+
+resultsCache:
+  enabled: false
+
+
+helm upgrade --install loki grafana-community/loki \
+  --version 22.1.0 \
+  --namespace logging \
+  -f values.yaml \
+  --wait \
+  --timeout 10m
+
+
+kubectl get pods,pvc,svc -n logging
+
+
+## Install grafana alloy
+
+helm repo add grafana https://grafana.github.io/helm-charts
+
+helm repo update
+
+
+cat > alloy-values.yaml <<'EOF'
+alloy:
+  mounts:
+    varlog: true
+
+  configMap:
+    content: |
+      logging {
+        level  = "info"
+        format = "logfmt"
+      }
+
+      discovery.kubernetes "pods" {
+        role = "pod"
+      }
+
+      discovery.relabel "pod_logs" {
+        targets = discovery.kubernetes.pods.targets
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_uid", "__meta_kubernetes_pod_container_name"]
+          separator     = "/"
+          target_label  = "__path__"
+          replacement   = "/var/log/pods/*$1/*.log"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+      }
+
+      local.file_match "pod_logs" {
+        path_targets = discovery.relabel.pod_logs.output
+      }
+
+      loki.source.file "pod_logs" {
+        targets    = local.file_match.pod_logs.targets
+        forward_to = [loki.write.endpoint.receiver]
+      }
+
+      loki.write "endpoint" {
+        endpoint {
+          url       = "http://loki-gateway.logging.svc.cluster.local/loki/api/v1/push"
+          tenant_id = "demo"
+        }
+      }
+
+controller:
+  type: daemonset
+EOF
+
+helm template alloy grafana/alloy \
+  --version 1.17.0 \
+  --namespace logging \
+  -f alloy-values.yaml > alloy-rendered.yaml
+
+## installation
+
+helm upgrade --install alloy grafana/alloy \
+  --version 1.17.0 \
+  --namespace logging \
+  -f alloy-values.yaml
+
+
+kubectl get pods -n logging -o wide
+
+kubectl logs -n logging loki-0 -c loki --tail=30
+
+kubectl port-forward -n logging svc/loki-gateway 3100:80
+
+curl -H "X-Scope-OrgID: demo" http://localhost:3100/loki/api/v1/labels
+
+
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80
+
+Loki url: 
+
+http://loki-gateway.logging.svc.cluster.local/
+
+
+2. Dowe HTTP headers expand करो और Add header करो:
+Field	Value
+Header	X-Scope-OrgID
+Value	demo
+
+3. Authentication: No Authentication 
+
+4. Save & test
+
+
+Explore >>, data source >> Loki >> query : {namespace="boutique"}
+
+
+
+------
+
+##### Jaeger
+
+
+mkdir Jaeger && cd Jaeger
+
+nano jaeger.yaml
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+  namespace: boutique
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: jaeger
+  template:
+    metadata:
+      labels:
+        app: jaeger
+    spec:
+      containers:
+        - name: jaeger
+          image: jaegertracing/jaeger:latest
+          ports:
+            - containerPort: 16686
+            - containerPort: 4317
+            - containerPort: 4318
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger
+  namespace: boutique
+spec:
+  type: ClusterIP
+  selector:
+    app: jaeger
+  ports:
+    - name: ui
+      port: 16686
+      targetPort: 16686
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+
+Apply:
+kubectl apply -f jaeger.yaml
+
+Status check:
+kubectl get pods,svc -n boutique -l app=jaeger
+
+Jaeger UI access:
+kubectl port-forward svc/jaeger 16686:16686 -n boutique
+
+
+kubectl get deployment,pods,svc -n boutique | grep jaeger
+
+
+Alloy-values.yaml:
+
+kubectl get configmap alloy -n logging -o yaml
+
+Replace with that file alloy-value.yaml:
+
+
+alloy:
+  extraPorts:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+
+  configMap:
+    create: true
+    content: |
+      logging {
+        level  = "info"
+        format = "logfmt"
+      }
+
+      discovery.kubernetes "pods" {
+        role = "pod"
+      }
+
+      discovery.relabel "pod_logs" {
+        targets = discovery.kubernetes.pods.targets
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_uid", "__meta_kubernetes_pod_container_name"]
+          separator     = "/"
+          target_label  = "__path__"
+          replacement   = "/var/log/pods/*$1/*.log"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+      }
+
+      local.file_match "pod_logs" {
+        path_targets = discovery.relabel.pod_logs.output
+      }
+
+      loki.source.file "pod_logs" {
+        targets    = local.file_match.pod_logs.targets
+        forward_to = [loki.write.endpoint.receiver]
+      }
+
+      loki.write "endpoint" {
+        endpoint {
+          url       = "http://loki-gateway.logging.svc.cluster.local/loki/api/v1/push"
+          tenant_id = "demo"
+        }
+      }
+
+      otelcol.receiver.otlp "default" {
+        grpc {
+          endpoint = "0.0.0.0:4317"
+        }
+
+        http {
+          endpoint = "0.0.0.0:4318"
+        }
+
+        output {
+          traces = [otelcol.exporter.otlp.jaeger.input]
+        }
+      }
+
+      otelcol.exporter.otlp "jaeger" {
+        client {
+          endpoint = "jaeger.boutique.svc.cluster.local:4317"
+
+          tls {
+            insecure = true
+          }
+        }
+      }
+
+  mounts:
+    varlog: true
+
+controller:
+  type: daemonset
+
+
+
+helm upgrade alloy grafana/alloy \
+  --version 1.17.0 \
+  -n logging \
+  -f alloy-values.yaml
+
+
+  kubectl rollout status daemonset/alloy -n logging
+
+
+  Now let's verify the OTLP receiver ports and Alloy Service.
+
+  kubectl get svc alloy -n logging
+
+  Perfect! Alloy is now ready to receive traces:
+- 4317 — OTLP gRPC
+- 4318 — OTLP HTTP
+- 12345 — Alloy UI/metrics
+
+
+Next: Automatic instrumentation of Boutique Gateway
+
+cd ../boutique-microservices/backend/services/gateway
+
+npm install @opentelemetry/auto-instrumentations-node @opentelemetry/sdk-node
+
+Update the Gateway Dockerfile
+
+Find the final line:
+
+CMD ["node", "dist/index.js"]
+
+Replace it with:
+
+CMD ["node", "--require", "@opentelemetry/auto-instrumentations-node/register", "dist/index.js"]
+
+

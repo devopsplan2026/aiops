@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
 # =============================================================================
-# AIOps Assistant — Bedrock Agent Deployment Script
+# AIOps Assistant — Bedrock AgentCore Deployment Script
 #
 # What this script does:
-#   - Creates the Bedrock Agent (aiops-assistant / Kira)
-#   - Attaches all 3 action groups with OpenAPI schemas
-#   - Prepares the agent
+#   - Configures Lambda functions (timeout + Bedrock permissions)
+#   - Updates the AgentCore harness with tools, system prompt, and hooks
 #
-# What to do BEFORE running this script (on AWS Console):
-#   1. Create IAM role: aiops-lambda-role  (for Lambda functions)
-#   2. Create 3 Lambda functions and paste code from lambda/ directory
-#   3. Add Bedrock invoke permission to each Lambda (or run the 3 commands below)
-#   4. Create IAM role: aiops-bedrock-agent-role  (for Bedrock Agent)
+# Prerequisites (create on AWS Console):
+#   1. IAM role: aiops-lambda-role  (for Lambda functions)
+#   2. 3 Lambda functions with code from lambda/ directory
+#   3. AgentCore harness created via Bedrock Console
 #
 # Usage:
 #   chmod +x deploy.sh
@@ -22,24 +20,24 @@ set -euo pipefail
 
 REGION="us-east-1"
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-AGENT_ROLE_NAME="aiops-bedrock-agent-role"
-AGENT_NAME="aiops-assistant"
+HARNESS_ID="aiops-E3tRONpzih"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo ""
 echo "============================================="
-echo " AIOps — Bedrock Agent Deployment"
-echo " Account : $ACCOUNT_ID"
-echo " Region  : $REGION"
+echo " AIOps — AgentCore Harness Deployment"
+echo " Account  : $ACCOUNT_ID"
+echo " Region   : $REGION"
+echo " Harness  : $HARNESS_ID"
 echo "============================================="
 echo ""
 
 # =============================================================================
-# PRE-CHECK: Verify Lambda functions and agent role exist before proceeding
+# PRE-CHECK: Verify Lambda functions and harness exist
 # =============================================================================
 echo "[0/3] Pre-flight checks..."
 
-for FUNC in aiops-fetch-logs aiops-fetch-metrics aiops-fetch-health; do
+for FUNC in aiops-fetch-logs aiops-fetch-metrices aiops-fetch-health; do
   if ! aws lambda get-function --function-name "$FUNC" --region "$REGION" &>/dev/null; then
     echo "  ✗ Lambda '$FUNC' not found in $REGION"
     echo "    Create it on the AWS Console first, then re-run this script."
@@ -48,14 +46,12 @@ for FUNC in aiops-fetch-logs aiops-fetch-metrics aiops-fetch-health; do
   echo "  ✓ Lambda: $FUNC"
 done
 
-if ! aws iam get-role --role-name "$AGENT_ROLE_NAME" &>/dev/null; then
-  echo "  ✗ IAM role '$AGENT_ROLE_NAME' not found"
-  echo "    Create it on the AWS Console first, then re-run this script."
+if ! aws bedrock-agentcore-control get-harness --harness-id "$HARNESS_ID" --region "$REGION" &>/dev/null; then
+  echo "  ✗ AgentCore harness '$HARNESS_ID' not found in $REGION"
+  echo "    Create it on the Bedrock Console first, then re-run this script."
   exit 1
 fi
-
-AGENT_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/${AGENT_ROLE_NAME}"
-echo "  ✓ IAM role: $AGENT_ROLE_NAME"
+echo "  ✓ Harness: $HARNESS_ID"
 
 # =============================================================================
 # STEP 1: Update Lambda timeouts and add Bedrock invoke permissions
@@ -63,7 +59,7 @@ echo "  ✓ IAM role: $AGENT_ROLE_NAME"
 echo ""
 echo "[1/3] Configuring Lambda functions..."
 
-for FUNC in aiops-fetch-logs aiops-fetch-metrics aiops-fetch-health; do
+for FUNC in aiops-fetch-logs aiops-fetch-metrices aiops-fetch-health; do
   aws lambda update-function-configuration \
     --function-name "$FUNC" \
     --timeout 30 \
@@ -75,7 +71,7 @@ done
 echo ""
 echo "  Adding Bedrock invoke permissions..."
 
-for FUNC in aiops-fetch-logs aiops-fetch-metrics aiops-fetch-health; do
+for FUNC in aiops-fetch-logs aiops-fetch-metrices aiops-fetch-health; do
   aws lambda add-permission \
     --function-name "$FUNC" \
     --statement-id "AllowBedrockInvoke" \
@@ -85,16 +81,16 @@ for FUNC in aiops-fetch-logs aiops-fetch-metrics aiops-fetch-health; do
 done
 
 # =============================================================================
-# STEP 2: Create Bedrock Agent
+# STEP 2: Update AgentCore harness with system prompt and tools
 # =============================================================================
 echo ""
-echo "[2/3] Creating Bedrock Agent: $AGENT_NAME..."
+echo "[2/3] Updating AgentCore harness with system prompt..."
 
 AGENT_INSTRUCTION="You are Kira, a senior Site Reliability Engineer with 12 years of experience managing large-scale production systems on AWS. You have deep expertise in distributed systems, database performance tuning, container orchestration, and incident response.
 
 You think like a real SRE during an incident — calm, methodical, and data-driven. You never guess. You always look at the data first before drawing conclusions.
 
-You have 3 tools: fetch_logs (CloudWatch Logs), fetch_metrics (CloudWatch Metrics), and fetch_service_health (EKS cluster, node group, and pod health).
+You have 3 tools: fetch_cloudwatch_logs (CloudWatch Logs), fetch_cloudwatch_metrics (CloudWatch Metrics), and fetch_service_health (EKS cluster, node group, and pod health).
 
 When an engineer comes with a problem:
 Step 1: Understand the symptom.
@@ -105,103 +101,97 @@ Step 5: Respond with root cause, evidence summary, immediate fix, and prevention
 
 Always cite specific log entries or metric values when drawing conclusions. Be concise but thorough."
 
-EXISTING_AGENT_ID=$(aws bedrock-agent list-agents \
+aws bedrock-agentcore-control update-harness \
+  --harness-id "$HARNESS_ID" \
   --region "$REGION" \
-  --query "agentSummaries[?agentName=='$AGENT_NAME'].agentId | [0]" \
-  --output text 2>/dev/null)
+  --system-prompt "[{\"text\": $(echo "$AGENT_INSTRUCTION" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')}]" \
+  --query 'harness.status' --output text
+echo "  ✓ System prompt updated"
 
-if [ -n "$EXISTING_AGENT_ID" ] && [ "$EXISTING_AGENT_ID" != "None" ]; then
-  AGENT_ID="$EXISTING_AGENT_ID"
-  echo "  ✓ Agent already exists: $AGENT_ID"
-else
-  AGENT_ID=$(aws bedrock-agent create-agent \
-    --agent-name "$AGENT_NAME" \
-    --agent-resource-role-arn "$AGENT_ROLE_ARN" \
-    --foundation-model "qwen.qwen3-32b-v1:0" \
-    --instruction "$AGENT_INSTRUCTION" \
-    --region "$REGION" \
-    --query 'agent.agentId' --output text)
-  echo "  ✓ Agent created: $AGENT_ID"
-  echo "  Waiting 5s for agent to initialise..."
+# =============================================================================
+# STEP 3: Update harness with inline function tools
+# =============================================================================
+echo ""
+echo "[3/3] Adding tools to harness..."
+
+echo "  Waiting for harness to be READY..."
+while true; do
+  STATUS=$(aws bedrock-agentcore-control get-harness \
+    --harness-id "$HARNESS_ID" --region "$REGION" \
+    --query "harness.status" --output text 2>/dev/null)
+  [ "$STATUS" = "READY" ] && break
   sleep 5
-fi
+done
 
-# =============================================================================
-# STEP 3: Create action groups + prepare agent
-# =============================================================================
-echo ""
-echo "[3/3] Adding action groups and preparing agent..."
-
-python3 - <<PYEOF
-import boto3, json, sys
-
-region = "$REGION"
-agent_id = "$AGENT_ID"
-account_id = "$ACCOUNT_ID"
-script_dir = "$SCRIPT_DIR"
-
-client = boto3.client("bedrock-agent", region_name=region)
-
-action_groups = [
-    {
-        "name": "fetch_logs",
-        "func": "aiops-fetch-logs",
-        "schema": "fetch_logs.json",
-        "desc": "Search CloudWatch Logs for errors, warnings, and application events",
-    },
-    {
-        "name": "fetch_metrics",
-        "func": "aiops-fetch-metrics",
-        "schema": "fetch_metrics.json",
-        "desc": "Retrieve CloudWatch performance metrics (CPU, memory, latency, error rates)",
-    },
-    {
-        "name": "fetch_service_health",
-        "func": "aiops-fetch-health",
-        "schema": "fetch_health.json",
-        "desc": "Check live health status of EKS cluster, node groups, and crashing pods",
-    },
-]
-
-existing = client.list_agent_action_groups(agentId=agent_id, agentVersion="DRAFT")
-existing_names = [ag["actionGroupName"] for ag in existing.get("actionGroupSummaries", [])]
-
-for ag in action_groups:
-    if ag["name"] in existing_names:
-        print(f"  ✓ {ag['name']} (already exists)")
-        continue
-    with open(f"{script_dir}/schemas/{ag['schema']}") as f:
-        schema_content = f.read()
-    func_arn = f"arn:aws:lambda:{region}:{account_id}:function:{ag['func']}"
-    try:
-        client.create_agent_action_group(
-            agentId=agent_id,
-            agentVersion="DRAFT",
-            actionGroupName=ag["name"],
-            description=ag["desc"],
-            actionGroupExecutor={"lambda": func_arn},
-            apiSchema={"payload": schema_content},
-        )
-        print(f"  ✓ {ag['name']}")
-    except Exception as e:
-        print(f"  ✗ {ag['name']}: {e}", file=sys.stderr)
-        sys.exit(1)
-PYEOF
-
-echo ""
-echo "  Preparing agent..."
-aws bedrock-agent prepare-agent \
-  --agent-id "$AGENT_ID" \
+aws bedrock-agentcore-control update-harness \
+  --harness-id "$HARNESS_ID" \
   --region "$REGION" \
-  --query 'agentStatus' --output text
+  --tools '[
+    {
+      "type": "inline_function",
+      "name": "fetch_cloudwatch_logs",
+      "config": {
+        "inlineFunction": {
+          "description": "Searches CloudWatch Logs for entries matching a filter pattern. Use when the user asks about errors, exceptions, warnings, or application issues in logs.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "filter_pattern": {"type": "string", "description": "Search pattern to filter logs. Examples: ERROR, 503, timeout, OutOfMemory"},
+              "log_group_name": {"type": "string", "description": "CloudWatch Log Group. Use /eks/boutique/pods for pod logs, /aws/eks/eks-cluster/cluster for control plane, /app/production for demo logs.", "default": "/eks/boutique/pods"},
+              "hours_back": {"type": "string", "description": "Hours back to search.", "default": "1"},
+              "region": {"type": "string", "description": "AWS region.", "default": "us-east-1"}
+            },
+            "required": ["filter_pattern"]
+          }
+        }
+      }
+    },
+    {
+      "type": "inline_function",
+      "name": "fetch_cloudwatch_metrics",
+      "config": {
+        "inlineFunction": {
+          "description": "Retrieves performance metrics from Prometheus. Use for CPU, memory, pod restarts, or deployment replica status.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "metric_name": {"type": "string", "description": "Metric: pod_cpu_utilization, pod_memory_utilization, pod_restarts, deployment_replicas_unavailable, deployment_replicas_available"},
+              "namespace": {"type": "string", "description": "Kubernetes namespace.", "default": "boutique"},
+              "hours_back": {"type": "string", "description": "Hours of data.", "default": "1"}
+            },
+            "required": ["metric_name"]
+          }
+        }
+      }
+    },
+    {
+      "type": "inline_function",
+      "name": "fetch_service_health",
+      "config": {
+        "inlineFunction": {
+          "description": "Checks EKS cluster health — cluster status, node groups, unhealthy deployments, crashing pods. Use for system health checks.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "cluster_name": {"type": "string", "description": "EKS cluster name.", "default": "eks-cluster"},
+              "namespace": {"type": "string", "description": "Kubernetes namespace.", "default": "boutique"}
+            },
+            "required": []
+          }
+        }
+      }
+    }
+  ]' \
+  --query 'harness.status' --output text
+
+echo "  ✓ Tools added: fetch_cloudwatch_logs, fetch_cloudwatch_metrics, fetch_service_health"
 
 echo ""
 echo "============================================="
 echo " Done!"
 echo "============================================="
 echo ""
-echo " Agent ID   : $AGENT_ID"
-echo " Alias ID   : TSTALIASID"
+echo " Harness ID : $HARNESS_ID"
 echo " Region     : $REGION"
 echo ""
 echo " Next steps:"
@@ -209,11 +199,11 @@ echo "  1. Generate sample data:"
 echo "     python3 scripts/generate_sample_data.py --region $REGION"
 echo ""
 echo "  2. Test in Bedrock Console:"
-echo "     https://$REGION.console.aws.amazon.com/bedrock/home?region=$REGION#/agents/$AGENT_ID"
+echo "     https://$REGION.console.aws.amazon.com/bedrock/agentcore?region=$REGION#/agents/$HARNESS_ID"
 echo ""
 echo "  3. Run Streamlit UI:"
 echo "     cp .env.example .env"
-echo "     # Set BEDROCK_AGENT_ID=$AGENT_ID"
+echo "     # Set BEDROCK_AGENT_ID=$HARNESS_ID"
 echo "     pip install -r requirements.txt"
 echo "     streamlit run app.py"
 echo ""

@@ -50,41 +50,14 @@ resource "helm_release" "monitoring" {
   name      = "kube-prometheus-stack"
   namespace = kubernetes_namespace_v1.monitoring.metadata[0].name
 
-  # Local chart (downloaded with `helm pull`), so no repository/version
   chart = "${path.module}/../../charts/kube-prometheus-stack-56.21.0.tgz"
 
   timeout          = 900
   create_namespace = false
-  wait             = false # don't block Terraform on pod readiness
+  wait             = false
 
   values = [
-    yamlencode({
-      alertmanager = {
-        enabled = false # frees pod slots and memory on a small cluster
-      }
-
-      grafana = {
-        service = {
-          type = "ClusterIP"
-        }
-        resources = {
-          requests = { cpu = "100m", memory = "128Mi" }
-        }
-      }
-
-      prometheus = {
-        service = {
-          type = "ClusterIP"
-        }
-        prometheusSpec = {
-          retention = "2d"
-          resources = {
-            requests = { cpu = "200m", memory = "512Mi" }
-            limits   = { memory = "1Gi" }
-          }
-        }
-      }
-    })
+    file("${path.module}/../../monitoring/prometheus-stack-values.yaml")
   ]
 
   depends_on = [
