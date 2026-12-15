@@ -18,4 +18,4 @@ USER nodejs
 
 EXPOSE 3004
 
-CMD ["node", "src/server.js"]
+CMD ["node", "--require", "@opentelemetry/auto-instrumentations-node/register", "src/server.js"]

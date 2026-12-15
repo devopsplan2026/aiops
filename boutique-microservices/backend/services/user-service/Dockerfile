@@ -33,4 +33,4 @@ USER nodejs
 
 EXPOSE 3006
 
-CMD ["node", "dist/index.js"]
+CMD ["node", "--require", "@opentelemetry/auto-instrumentations-node/register", "dist/index.js"]

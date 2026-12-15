@@ -28,6 +28,18 @@ spec:
                 secretKeyRef:
                   name: boutique-secrets
                   key: AUTH_DB_URL
+                        - name: OTEL_SERVICE_NAME
+              value: "auth"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://alloy.logging.svc.cluster.local:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_TRACES_EXPORTER
+              value: "otlp"
+            - name: OTEL_METRICS_EXPORTER
+              value: "none"
+            - name: OTEL_LOGS_EXPORTER
+              value: "none"
 
 --- 
 

@@ -30,6 +30,18 @@ spec:
                   key: ORDERS_DB_URL
             - name: PRODUCTS_SERVICE_URL
               value: "http://product-service:3003"
+            - name: OTEL_SERVICE_NAME
+              value: "orders"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://alloy.logging.svc.cluster.local:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_TRACES_EXPORTER
+              value: "otlp"
+            - name: OTEL_METRICS_EXPORTER
+              value: "none"
+            - name: OTEL_LOGS_EXPORTER
+              value: "none"
 
 ---
 

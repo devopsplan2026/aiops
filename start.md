@@ -519,7 +519,7 @@ helm upgrade alloy grafana/alloy \
 - 12345 — Alloy UI/metrics
 
 
-Next: Automatic instrumentation of Boutique Gateway
+## Next: Automatic instrumentation of Boutique Gateway
 
 cd ../boutique-microservices/backend/services/gateway
 
@@ -535,4 +535,187 @@ Replace it with:
 
 CMD ["node", "--require", "@opentelemetry/auto-instrumentations-node/register", "dist/index.js"]
 
+Now deployment side need to make changes:
+Add OpenTelemetry environment variables.
 
+nano ~/Desktop/boutique_project/gitops/k8s/backend/gateway.yml
+
+Inside the existing env: section, after USERS_SERVICE_URL, add:
+
+now push that code on github and update the image after that:
+
+kubectl rollout status deployment/gateway -n boutique
+
+kubectl get pods -n boutique -l app=gateway -o wide
+
+kubectl port-forward -n boutique svc/gateway 3001:3001
+
+Another terminal :
+
+curl -i http://localhost:3001
+
+Now : Open Jaeger at http://localhost:16686
+
+
+## Now Auth Service
+
+cd ~/Desktop/boutique_project/boutique-microservices/backend/services/auth 
+
+
+Step 1 — Auth instrumentation setup
+
+npm install @opentelemetry/auto-instrumentations-node @opentelemetry/sdk-node
+
+sed -i 's/CMD \["node", "dist\/index.js"\]/CMD ["node", "--require", "@opentelemetry\/auto-instrumentations-node\/register", "dist\/index.js"]/' Dockerfile
+
+or 
+
+In docker file find: 
+CMD ["node", "dist/index.js"]
+
+Replace with :
+
+CMD ["node", "--require", "@opentelemetry/auto-instrumentations-node/register", "dist/index.js"]
+
+
+Step 2 — Auth GitOps configuration
+Now Auth Deployment YAML open:
+
+Here existing env: section inside you can add variable:
+
+            - name: OTEL_SERVICE_NAME
+              value: "auth"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://alloy.logging.svc.cluster.local:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_TRACES_EXPORTER
+              value: "otlp"
+            - name: OTEL_METRICS_EXPORTER
+              value: "none"
+            - name: OTEL_LOGS_EXPORTER
+              value: "none"
+
+
+## Now - Product Service
+
+Run:
+npm install @opentelemetry/auto-instrumentations-node@0.84.1 @opentelemetry/sdk-node@0.302.0
+
+Update Dockerfiles:
+Find: 
+CMD ["node", "dist/index.js"]
+
+Replace:
+CMD ["node", "--require", "@opentelemetry/auto-instrumentations-node/register", "src/index.js"]
+
+## Now - Order Service
+
+Run:
+npm install @opentelemetry/auto-instrumentations-node@0.84.1 @opentelemetry/sdk-node@0.302.0
+
+Update Dockerfiles:
+Find: 
+CMD ["node", "dist/server.js"]
+
+Replace:
+CMD ["node", "--require", "@opentelemetry/auto-instrumentations-node/register", "src/server.js"]
+
+
+## Now - Orders
+
+Run:
+npm install @opentelemetry/auto-instrumentations-node@0.84.1 @opentelemetry/sdk-node@0.302.0
+
+Update Dockerfiles:
+Find: 
+CMD ["node", "dist/index.js"]
+
+Replace:
+CMD ["node", "--require", "@opentelemetry/auto-instrumentations-node/register", "src/index.js"]
+
+
+## Now - User Service
+
+Run:
+npm install @opentelemetry/auto-instrumentations-node@0.84.1 @opentelemetry/sdk-node@0.302.0
+
+Update Dockerfiles:
+Find: 
+CMD ["node", "dist/index.js"]
+
+Replace:
+CMD ["node", "--require", "@opentelemetry/auto-instrumentations-node/register", "src/index.js"]
+
+
+## Now we are updating k8s / backend deployment file
+
+
+Step 1: Add OTEL variables
+हर YAML file में container के env: section के अंत में संबंधित block add करें।
+
+1. product-service.yml
+            - name: OTEL_SERVICE_NAME
+              value: "product-service"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://alloy.logging.svc.cluster.local:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_TRACES_EXPORTER
+              value: "otlp"
+            - name: OTEL_METRICS_EXPORTER
+              value: "none"
+            - name: OTEL_LOGS_EXPORTER
+              value: "none"
+
+
+2. order-service.yml
+            - name: OTEL_SERVICE_NAME
+              value: "order-service"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://alloy.logging.svc.cluster.local:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_TRACES_EXPORTER
+              value: "otlp"
+            - name: OTEL_METRICS_EXPORTER
+              value: "none"
+            - name: OTEL_LOGS_EXPORTER
+              value: "none"
+
+
+3. orders.yml
+            - name: OTEL_SERVICE_NAME
+              value: "orders"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://alloy.logging.svc.cluster.local:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_TRACES_EXPORTER
+              value: "otlp"
+            - name: OTEL_METRICS_EXPORTER
+              value: "none"
+            - name: OTEL_LOGS_EXPORTER
+              value: "none"
+
+
+4. user-service.yml
+            - name: OTEL_SERVICE_NAME
+              value: "user-service"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://alloy.logging.svc.cluster.local:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_TRACES_EXPORTER
+              value: "otlp"
+            - name: OTEL_METRICS_EXPORTER
+              value: "none"
+            - name: OTEL_LOGS_EXPORTER
+              value: "none"
+
+
+Add each block at the end of its Deployment container's env list, before the Service definition (---).
+
+
+
+Now push your code and update the image 
