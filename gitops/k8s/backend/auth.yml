@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: auth
-          image: 605606417298.dkr.ecr.us-east-1.amazonaws.com/auth:5f38af37a7b0dcbb92a3ff81f37b99f5572eb08f
+          image: 605606417298.dkr.ecr.us-east-1.amazonaws.com/auth:257e62b3b2d2fe379464c8bd34452dca9f99a8dc
           ports:
             - containerPort: 3002
           env:
