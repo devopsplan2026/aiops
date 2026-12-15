@@ -718,4 +718,22 @@ Add each block at the end of its Deployment container's env list, before the Ser
 
 
 
-Now push your code and update the image 
+Now push your code and update the image.
+
+now 
+
+kubectl port-forward -n boutique svc/jaeger 16686:16686
+
+curl -i http://localhost:16686/
+
+
+
+
+kubectl port-forward svc/argocd-server -n argocd 8080:443
+
+Password:
+
+kubectl get secret argocd-initial-admin-secret \
+  -n argocd \
+  -o jsonpath="{.data.password}" | base64 -d
+echo
