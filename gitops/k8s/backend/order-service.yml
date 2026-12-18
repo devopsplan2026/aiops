@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: order-service
-          image: 605606417298.dkr.ecr.us-east-1.amazonaws.com/order-service:e77d7cf09374fc63b9d045361490b05731b3bedb
+          image: 605606417298.dkr.ecr.us-east-1.amazonaws.com/order-service:4f91e1b6723b8461a634670e913ccdae8023f00a
           ports:
             - containerPort: 3004
           env:
