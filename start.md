@@ -68,28 +68,18 @@ get password of argocd:
 
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d; echo
 
-----
-kubectl port-forward svc/argocd-server -n argocd 8080:80
-
 Default Grafana credentials for kube-prometheus-stack are typically:
 - Username: admin
 - Password: 
 
 kubectl get secret -n monitoring kube-prometheus-stack-grafana -o jsonpath="{.data.admin-password}" | base64 --decode
 
-
-
-******************************
-
-Extra:
-
 Empty-commit command:
 
 git commit --allow-empty -m "ci: trigger workflow" 
 git push
 
-----
-
+******************************
 
 For Application:
 kubectl get pods -n boutique
@@ -221,9 +211,7 @@ kubectl get pods,pvc,svc -n logging
 
 ## Install grafana alloy
 
-helm repo add grafana https://grafana.github.io/helm-charts
-
-helm repo update
+helm repo add grafana https://grafana.github.io/helm-charts && helm repo update
 
 
 cat > alloy-values.yaml <<'EOF'
@@ -307,28 +295,71 @@ kubectl logs -n logging loki-0 -c loki --tail=30
 
 kubectl port-forward -n logging svc/loki-gateway 3100:80
 
+Run in terminal and check loki logs connection status:
 curl -H "X-Scope-OrgID: demo" http://localhost:3100/loki/api/v1/labels
 
+Browser opne: loki has not own dashboard. if you want to check logs then you can attach the loki with grafana.
 
-kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80
-
-Loki url: 
-
+Loki url in grafana: 
 http://loki-gateway.logging.svc.cluster.local/
 
+Now opne the grafana add connection and loki choose:
+
+url:
+http://loki-gateway.logging.svc.cluster.local/
 
 2. Dowe HTTP headers expand करो और Add header करो:
-Field	Value
-Header	X-Scope-OrgID
-Value	demo
+Header:
+X-Scope-OrgID
 
-3. Authentication: No Authentication 
+Value:
+demo
+
+3. Authentication: 
+No Authentication 
 
 4. Save & test
 
 
-Explore >>, data source >> Loki >> query : {namespace="boutique"}
+Explore >>, data source >> Loki >> query : 
 
+1. All Boutique Application Logs:
+{namespace="boutique"}
+
+2. Only Frontend Logs: 
+{namespace="boutique", container="frontend"}
+
+
+3. Backend service Logs:
+{namespace="boutique", container=~".*backend.*"}
+
+
+4. Error Logs [जिन logs में ERROR शब्द है।]
+{namespace="boutique"} |= "ERROR"
+
+
+5. Warning Logs [Warning messages filter करने के लिए।]
+{namespace="boutique"} |= "WARN"
+
+
+6. HTTP 500 Errors
+{namespace="boutique"} |~ "500|Internal Server Error"
+
+
+7. HTTP 404 Errors
+{namespace="boutique"} |= "404"
+
+
+8. Exception and Failed Requests
+{namespace="boutique"} |~ "(?i)exception|failed|failure"
+
+
+9. Logs by Pod [किसी भी pod के logs देखने के लिए।]
+{namespace="boutique", pod=~".+"}
+
+
+10. Recent Error Logs (Last 5 Minutes)
+sum(count_over_time({namespace="boutique"} |= "ERROR" [5m]))
 
 
 ------
