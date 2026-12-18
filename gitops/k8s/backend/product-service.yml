@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: product-service
-          image: 605606417298.dkr.ecr.us-east-1.amazonaws.com/product-service:06c942971601fdda18eea61f77a03dfb410604a8
+          image: 605606417298.dkr.ecr.us-east-1.amazonaws.com/product-service:3f1157f5d0dcf47f306bb2ce1e8b42848c59688b
           ports:
             - containerPort: 3003
           env:
