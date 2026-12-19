@@ -1,0 +1,42 @@
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+
+metadata:
+  name: boutique-slack
+  namespace: boutique
+
+spec:
+  route:
+    receiver: slack-boutique
+    groupBy:
+      - alertname
+      - namespace
+    groupWait: 30s
+    groupInterval: 5m
+    repeatInterval: 4h
+    matchers:
+      - name: namespace
+        value: boutique
+        matchType: "="
+
+  receivers:
+    - name: slack-boutique
+      slackConfigs:
+        - apiURL:
+            name: slack-webhook
+            key: url
+          channel: "#boutique-alerts"
+          sendResolved: true
+          title: '🚨 {{ .CommonLabels.alertname }}'
+          text: |
+            *Status:* {{ .Status }}
+            *Severity:* {{ .CommonLabels.severity }}
+            *Namespace:* {{ .CommonLabels.namespace }}
+
+            {{ range .Alerts }}
+            *Alert:* {{ .Labels.alertname }}
+            *Summary:* {{ .Annotations.summary }}
+            *Description:* {{ .Annotations.description }}
+            {{ end }}
+
+

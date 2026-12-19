@@ -768,3 +768,163 @@ kubectl get secret argocd-initial-admin-secret \
   -n argocd \
   -o jsonpath="{.data.password}" | base64 -d
 echo
+
+
+
+Monitoring Alert manager:
+
+Step 1 — verify 
+
+kubectl get pods -n monitoring
+
+kubectl get svc -n monitoring
+
+kubectl get prometheusrules -A
+
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090
+
+Open the prometheus and run that quaries:
+
+kube_pod_info{namespace="boutique"}
+
+container_memory_usage_bytes{namespace="boutique"}
+
+rate(container_cpu_usage_seconds_total{namespace="boutique"}[5m])
+
+CPU:
+rate(container_cpu_usage_seconds_total{namespace="boutique", container!="", image!=""}[5m])
+
+Memory:
+container_memory_working_set_bytes{namespace="boutique", container!="", image!=""}
+
+
+Now check prometheus alert page. alert should be  visible.
+
+Now we are creating slack channel:
+
+Step : 1
+Open slack  >> create channel (boutique-alerts)
+
+Step 2 — Incoming Webhook enable करो
+1. Open Slack API Apps 
+2. Click on Stater app.
+4. App name रखो: Boutique Alertmanager
+5. Slack workspace select : self learning >> create and install
+6. App में Incoming Webhooks खोलो और Enable करो।
+7. Add New Webhook to Workspace पर click करो।
+8. #boutique-alerts channel select करके Allow करो
+8. There Webhook URL has showing.
+
+Now test test the configureation:
+
+Step 1:
+read -rsp "Paste Slack Webhook URL: " SLACK_WEBHOOK_URL
+echo
+
+Paste the webhook url
+
+Step 2 — Verify करो कि URL save हुआ है
+
+if [ -n "$SLACK_WEBHOOK_URL" ]; then
+  echo "Webhook URL successfully loaded"
+else
+  echo "Webhook URL is empty"
+fi
+
+Step 3 — Slack पर test message भेजो
+
+curl -sS -X POST \
+  -H "Content-type: application/json" \
+  --data '{"text":"Hello! Boutique Alertmanager test notification is working."}' \
+  "$SLACK_WEBHOOK_URL"
+
+  Step 4 : go to slack channel and check message is there?
+
+Now we are create Kubernetes Secret:
+
+Step : 1
+kubectl create secret generic slack-webhook \
+  --from-literal=url="$SLACK_WEBHOOK_URL" \
+  -n boutique
+
+  Step 2 — Secret verify करो:
+
+  kubectl get secret slack-webhook -n boutique
+
+******************
+
+Now we are creating : 
+
+nano slack-alertmanager.yaml
+
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+
+metadata:
+  name: boutique-slack
+  namespace: boutique
+
+spec:
+  route:
+    receiver: slack-boutique
+    groupBy:
+      - alertname
+      - namespace
+    groupWait: 30s
+    groupInterval: 5m
+    repeatInterval: 4h
+    matchers:
+      - name: namespace
+        value: boutique
+        matchType: "="
+
+  receivers:
+    - name: slack-boutique
+      slackConfigs:
+        - apiURL:
+            name: slack-webhook
+            key: url
+          channel: "#boutique-alerts"
+          sendResolved: true
+          title: '🚨 {{ .CommonLabels.alertname }}'
+          text: |
+            *Status:* {{ .Status }}
+            *Severity:* {{ .CommonLabels.severity }}
+            *Namespace:* {{ .CommonLabels.namespace }}
+
+            {{ range .Alerts }}
+            *Alert:* {{ .Labels.alertname }}
+            *Summary:* {{ .Annotations.summary }}
+            *Description:* {{ .Annotations.description }}
+            {{ end }}
+
+
+Run:
+
+kubectl apply --dry-run=server -f slack-alertmanager.yaml
+
+kubectl apply -f slack-alertmanager.yaml
+
+kubectl get alertmanagerconfig -n boutique
+
+kubectl describe alertmanagerconfig boutique-slack -n boutique
+
+
+kubectl port-forward svc/kube-prometheus-stack-alertmanager 9093:9093 -n monitoring
+
+
+Step 1. Test Pod create करो
+
+kubectl run demo-crashloop \
+  --image=busybox \
+  --namespace=boutique \
+  --restart=Always \
+  -- /bin/sh -c "exit 1"
+
+  Step 2. Pod का status देखो
+
+  kubectl get pod demo-crashloop -n boutique -w
+
+  kubectl get pod demo-crashloop -n boutique
+
+  kubectl delete pod demo-crashloop -n boutique
