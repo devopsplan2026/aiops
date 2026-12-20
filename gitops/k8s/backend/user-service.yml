@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: user-service
-          image: 605606417298.dkr.ecr.us-east-1.amazonaws.com/user-service:2f6464b4bb37fde59f6cbc14e7547eee92d9df35
+          image: 605606417298.dkr.ecr.us-east-1.amazonaws.com/user-service:1ea919fc859a31ac1844b37ed9b040b178d51d3c
           ports:
             - containerPort: 3006
           env:
