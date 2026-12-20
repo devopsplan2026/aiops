@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: gateway
-          image: 605606417298.dkr.ecr.us-east-1.amazonaws.com/gateway:b302b42b342e0d3a1e32fc929b5525baff8f4c55
+          image: 605606417298.dkr.ecr.us-east-1.amazonaws.com/gateway:fd49a5d1d6331feba3d661bf478110366fcb093c
           ports:
             - containerPort: 3001
           env:
